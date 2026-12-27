@@ -185,12 +185,13 @@ export default function LoginPage() {
               Password
             </label>
             <input
-              placeholder="Create a password"
+              placeholder={mode === 'login' ? 'Enter your password' : 'Create a password (min 8 characters)'}
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              minLength={4}
+              minLength={mode === 'login' ? 1 : 8}
+              maxLength={128}
               style={{ width: '100%' }}
             />
           </div>

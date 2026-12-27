@@ -99,12 +99,23 @@ export default function QueuePage() {
   const [skipExisting, setSkipExisting] = useState<boolean>(true);
   const [addingBatch, setAddingBatch] = useState(false);
   const [loadingMoreTracks, setLoadingMoreTracks] = useState(false);
+  const [modalError, setModalError] = useState('');
 
   const [liveQueue, setLiveQueue] = useState<SearchResult[]>([]);
   const [autoPush, setAutoPush] = useState<boolean>(false);
   const [addedSongs, setAddedSongs] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<{ message: string, id: number } | null>(null);
+  const [toast, setToast] = useState<{ message: string; id: number; type?: 'success' | 'error' } | null>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchSeqRef = useRef(0);
+  const skipNextDebounceRef = useRef(false);
+
+  function showToast(message: string, type: 'success' | 'error' = 'success', durationMs = 3000) {
+    const id = Date.now() + Math.random();
+    setToast({ message, id, type });
+    setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+    }, durationMs);
+  }
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -188,12 +199,42 @@ export default function QueuePage() {
     );
   }, [queue]);
 
+  useEffect(() => {
+    if (!activePlaylistSummary) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !addingBatch) {
+        closePlaylistModal();
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [activePlaylistSummary, addingBatch]);
+
   const totalSelectedMs = useMemo(() => {
     if (!activePlaylist) return 0;
-    return activePlaylist.tracks
-      .filter((t) => selectedTrackUris.has(t.uri))
-      .reduce((acc, t) => acc + (t.duration_ms || 0), 0);
+    const seen = new Set<string>();
+    let total = 0;
+    for (const t of activePlaylist.tracks) {
+      if (selectedTrackUris.has(t.uri) && !seen.has(t.uri)) {
+        seen.add(t.uri);
+        total += t.duration_ms || 0;
+      }
+    }
+    return total;
   }, [activePlaylist, selectedTrackUris]);
+
+  const eligibleUniqueUris = useMemo(() => {
+    if (!activePlaylist) return [] as string[];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const t of activePlaylist.tracks) {
+      if (seen.has(t.uri)) continue;
+      if (skipExisting && activeQueueUris.has(t.uri)) continue;
+      seen.add(t.uri);
+      out.push(t.uri);
+    }
+    return out;
+  }, [activePlaylist, skipExisting, activeQueueUris]);
 
   const totalSelectedMinutes = Math.round(totalSelectedMs / 60000);
 
@@ -218,19 +259,19 @@ export default function QueuePage() {
   }
 
   function handleModeSwitch(mode: 'tracks' | 'playlists') {
+    if (mode === searchMode) return;
     setSearchMode(mode);
     setError('');
     setSearchOpen(true);
+    skipNextDebounceRef.current = true;
     if (mode === 'playlists') {
       if (!query.trim() && userPlaylists.length === 0) {
         loadUserPlaylists();
       } else if (query.trim()) {
         executeSearch(query, mode);
       }
-    } else {
-      if (query.trim()) {
-        executeSearch(query, mode);
-      }
+    } else if (query.trim()) {
+      executeSearch(query, mode);
     }
   }
 
@@ -238,20 +279,29 @@ export default function QueuePage() {
     setActivePlaylistSummary(playlist);
     setActivePlaylist(null);
     setLoadingPlaylist(true);
+    setModalError('');
     setError('');
     try {
-      const data: PlaylistDetail = await apiFetch(`/api/queue/playlist/${playlist.id}?offset=0&limit=100`);
+      const data: PlaylistDetail = await apiFetch(
+        `/api/queue/playlist/${encodeURIComponent(playlist.id)}?offset=0&limit=100`
+      );
       setActivePlaylist(data);
-      // Auto-select eligible tracks
-      const eligible = data.tracks.filter((t) => !activeQueueUris.has(t.uri));
-      if (user?.role !== 'admin' && eligible.length > 50) {
-        setSelectedTrackUris(new Set(eligible.slice(0, 50).map((t) => t.uri)));
+      // Auto-select unique eligible tracks respecting skipExisting and member cap
+      const seen = new Set<string>();
+      const eligibleUris: string[] = [];
+      for (const t of data.tracks) {
+        if (seen.has(t.uri)) continue;
+        if (skipExisting && activeQueueUris.has(t.uri)) continue;
+        seen.add(t.uri);
+        eligibleUris.push(t.uri);
+      }
+      if (user?.role !== 'admin' && eligibleUris.length > 50) {
+        setSelectedTrackUris(new Set(eligibleUris.slice(0, 50)));
       } else {
-        setSelectedTrackUris(new Set(eligible.map((t) => t.uri)));
+        setSelectedTrackUris(new Set(eligibleUris));
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to load playlist tracks.');
-      setActivePlaylistSummary(null);
+      setModalError(err.message || 'Failed to load playlist tracks.');
     } finally {
       setLoadingPlaylist(false);
     }
@@ -262,22 +312,27 @@ export default function QueuePage() {
     setActivePlaylistSummary(null);
     setSelectedTrackUris(new Set());
     setLoadingMoreTracks(false);
+    setModalError('');
   }
 
   async function loadMoreTracks() {
     if (!activePlaylist || !activePlaylist.has_more || loadingMoreTracks) return;
     setLoadingMoreTracks(true);
+    setModalError('');
     try {
-      const nextOffset = activePlaylist.tracks.length;
-      const data = await apiFetch(`/api/queue/playlist/${activePlaylist.id}?offset=${nextOffset}&limit=100`);
+      const nextOffset = activePlaylist.offset + activePlaylist.limit;
+      const data = await apiFetch(
+        `/api/queue/playlist/${encodeURIComponent(activePlaylist.id)}?offset=${nextOffset}&limit=100`
+      );
       const newTracks = [...activePlaylist.tracks, ...data.tracks];
       setActivePlaylist({
         ...activePlaylist,
         tracks: newTracks,
         offset: data.offset,
+        limit: data.limit,
         has_more: data.has_more,
       });
-      // If user is admin, auto-select newly loaded eligible tracks
+      // If user is admin, auto-select newly loaded unique eligible tracks
       if (user?.role === 'admin') {
         setSelectedTrackUris((prev) => {
           const next = new Set(prev);
@@ -288,8 +343,7 @@ export default function QueuePage() {
         });
       }
     } catch (err: any) {
-      setToast({ message: 'Failed to load more tracks: ' + err.message, id: Date.now() });
-      setTimeout(() => setToast(null), 3000);
+      setModalError('Failed to load more tracks: ' + (err.message || 'Please try again.'));
     } finally {
       setLoadingMoreTracks(false);
     }
@@ -302,8 +356,7 @@ export default function QueuePage() {
         next.delete(uri);
       } else {
         if (user?.role !== 'admin' && next.size >= 50) {
-          setToast({ message: 'Members can select at most 50 songs per batch.', id: Date.now() });
-          setTimeout(() => setToast(null), 3000);
+          showToast('Members can select at most 50 songs per batch.', 'error');
           return next;
         }
         next.add(uri);
@@ -318,25 +371,30 @@ export default function QueuePage() {
       setSelectedTrackUris(new Set());
       return;
     }
-    const eligible = activePlaylist.tracks.filter((t) => {
-      if (skipExisting && activeQueueUris.has(t.uri)) return false;
-      return true;
-    });
-    if (user?.role !== 'admin' && eligible.length > 50) {
-      setSelectedTrackUris(new Set(eligible.slice(0, 50).map((t) => t.uri)));
-      setToast({ message: 'Selected first 50 songs (member limit).', id: Date.now() });
-      setTimeout(() => setToast(null), 3000);
+    if (user?.role !== 'admin' && eligibleUniqueUris.length > 50) {
+      setSelectedTrackUris(new Set(eligibleUniqueUris.slice(0, 50)));
+      showToast('Selected first 50 unique songs (member limit).', 'success');
     } else {
-      setSelectedTrackUris(new Set(eligible.map((t) => t.uri)));
+      setSelectedTrackUris(new Set(eligibleUniqueUris));
     }
   }
 
   async function handleBatchAdd() {
     if (!activePlaylist) return;
-    const tracksToAdd = activePlaylist.tracks.filter((t) => selectedTrackUris.has(t.uri));
+    // Deduplicate by URI so duplicate tracks in a playlist never send multiple copies
+    // or bypass the 50-song member cap.
+    const seen = new Set<string>();
+    const tracksToAdd: PlaylistTrack[] = [];
+    for (const t of activePlaylist.tracks) {
+      if (selectedTrackUris.has(t.uri) && !seen.has(t.uri)) {
+        seen.add(t.uri);
+        tracksToAdd.push(t);
+      }
+    }
     if (tracksToAdd.length === 0) return;
 
     setAddingBatch(true);
+    setModalError('');
     try {
       const res = await apiFetch('/api/queue/batch', {
         method: 'POST',
@@ -350,28 +408,30 @@ export default function QueuePage() {
       });
 
       const playlistTitle = activePlaylist.name || activePlaylistSummary?.name || 'playlist';
-      setToast({
-        message: `Added ${res.added_count} songs from "${playlistTitle}" to queue!`,
-        id: Date.now(),
-      });
-      setTimeout(() => setToast(null), 4000);
+      showToast(`Added ${res.added_count} songs from "${playlistTitle}" to queue!`, 'success', 4000);
 
       closePlaylistModal();
       loadQueue();
     } catch (err: any) {
-      setError(err.message || 'Failed to add playlist tracks.');
+      setModalError(err.message || 'Failed to add playlist tracks.');
     } finally {
       setAddingBatch(false);
     }
   }
 
   useEffect(() => {
+    if (skipNextDebounceRef.current) {
+      skipNextDebounceRef.current = false;
+      return;
+    }
     const handler = setTimeout(() => {
       if (query.trim()) {
         executeSearch(query);
       } else {
+        searchSeqRef.current++;
         setResults([]);
         setPlaylistResults([]);
+        setSearching(false);
         if (searchMode === 'playlists' && userPlaylists.length === 0) {
           loadUserPlaylists();
         }
@@ -382,39 +442,49 @@ export default function QueuePage() {
 
   async function executeSearch(q: string, overrideMode?: 'tracks' | 'playlists') {
     const currentMode = overrideMode || searchMode;
+    const seq = ++searchSeqRef.current;
     setError('');
     setSearching(true);
     try {
       if (currentMode === 'tracks') {
         const r = await apiFetch(`/api/queue/search?q=${encodeURIComponent(q)}`);
+        if (seq !== searchSeqRef.current) return;
         setResults(r || []);
         if (r && r.length === 0) {
           setError('No songs found matching your search.');
         }
       } else {
         const r = await apiFetch(`/api/queue/search-playlists?q=${encodeURIComponent(q)}`);
+        if (seq !== searchSeqRef.current) return;
         setPlaylistResults(r?.playlists || []);
         if (r?.playlists && r.playlists.length === 0) {
           setError('No playlists found matching your search or link.');
         }
       }
     } catch (err: any) {
+      if (seq !== searchSeqRef.current) return;
       setError(err.message || 'Search failed');
     } finally {
-      setSearching(false);
+      if (seq === searchSeqRef.current) {
+        setSearching(false);
+      }
     }
   }
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault();
+    if (query.trim()) {
+      setSearchOpen(true);
+      executeSearch(query);
+    }
   }
 
   async function skipCurrent() {
     try {
       await apiFetch('/api/queue/skip', { method: 'POST' });
       loadQueue();
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to skip song', 'error');
     }
   }
 
@@ -435,11 +505,10 @@ export default function QueuePage() {
         next.add(track.uri);
         return next;
       });
-      setToast({ message: `Added "${track.name}" to queue`, id: Date.now() });
-      setTimeout(() => setToast(null), 3000);
+      showToast(`Added "${track.name}" to queue`, 'success');
       loadQueue();
-    } catch (err) {
-      console.error('Failed to add song', err);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to add song', 'error');
     }
   }
 
@@ -447,11 +516,17 @@ export default function QueuePage() {
     if (queue) {
       setQueue(queue.map(q => q.id === id ? { ...q, status: 'removed' } : q));
     }
-    await apiFetch(`/api/queue/${id}`, { method: 'DELETE' });
-    loadQueue();
+    try {
+      await apiFetch(`/api/queue/${id}`, { method: 'DELETE' });
+      loadQueue();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to remove song', 'error');
+      loadQueue();
+    }
   }
 
   async function move(item: QueueItem, direction: -1 | 1) {
+    let targetPosition = item.position + direction;
     if (queue) {
       const idx = queue.findIndex(q => q.id === item.id);
       const pendingItems = queue.filter(q => q.status === 'pending');
@@ -459,29 +534,28 @@ export default function QueuePage() {
 
       if (pendingIdx !== -1) {
         const swapTarget = pendingItems[pendingIdx + direction];
-        if (swapTarget) {
-          const swapIdx = queue.findIndex(q => q.id === swapTarget.id);
-          if (idx !== -1 && swapIdx !== -1) {
-            const newQueue = [...queue];
-            newQueue[idx] = queue[swapIdx];
-            newQueue[swapIdx] = queue[idx];
-
-            // Swap positions optimistically too
-            const tempPos = newQueue[idx].position;
-            newQueue[idx].position = newQueue[swapIdx].position;
-            newQueue[swapIdx].position = tempPos;
-
-            setQueue(newQueue);
-          }
+        if (!swapTarget) return;
+        targetPosition = swapTarget.position;
+        const swapIdx = queue.findIndex(q => q.id === swapTarget.id);
+        if (idx !== -1 && swapIdx !== -1) {
+          const newQueue = [...queue];
+          newQueue[idx] = { ...queue[swapIdx], position: queue[idx].position };
+          newQueue[swapIdx] = { ...queue[idx], position: queue[swapIdx].position };
+          setQueue(newQueue);
         }
       }
     }
 
-    await apiFetch(`/api/queue/${item.id}/position`, {
-      method: 'PATCH',
-      body: JSON.stringify({ new_position: item.position + direction }),
-    });
-    loadQueue();
+    try {
+      await apiFetch(`/api/queue/${item.id}/position`, {
+        method: 'PATCH',
+        body: JSON.stringify({ new_position: targetPosition }),
+      });
+      loadQueue();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to reorder song', 'error');
+      loadQueue();
+    }
   }
 
   async function pushNow(id: number) {
@@ -1403,11 +1477,11 @@ export default function QueuePage() {
                     checked={
                       Boolean(
                         activePlaylist &&
-                        activePlaylist.tracks.length > 0 &&
+                        eligibleUniqueUris.length > 0 &&
                         selectedTrackUris.size > 0 &&
                         (user?.role !== 'admin'
-                          ? selectedTrackUris.size === Math.min(50, activePlaylist.tracks.filter(t => !skipExisting || !activeQueueUris.has(t.uri)).length)
-                          : selectedTrackUris.size === activePlaylist.tracks.filter(t => !skipExisting || !activeQueueUris.has(t.uri)).length)
+                          ? selectedTrackUris.size === Math.min(50, eligibleUniqueUris.length)
+                          : selectedTrackUris.size === eligibleUniqueUris.length)
                       )
                     }
                     onChange={(e) => handleSelectAllToggle(e.target.checked)}
@@ -1480,6 +1554,21 @@ export default function QueuePage() {
                 )}
               </div>
             </div>
+
+            {/* Modal Error Banner */}
+            {modalError && (
+              <div style={{
+                margin: '12px 20px 0',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: 'rgba(255, 92, 114, 0.12)',
+                border: '1px solid var(--danger)',
+                color: 'var(--danger)',
+                fontSize: 13,
+              }}>
+                {modalError}
+              </div>
+            )}
 
             {/* Scrollable Tracklist */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '8px 20px', minHeight: 250, maxHeight: 420 }}>
@@ -1595,6 +1684,10 @@ export default function QueuePage() {
                     </div>
                   )}
                 </div>
+              ) : modalError ? (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  Unable to load tracks right now.
+                </div>
               ) : (
                 <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', fontSize: 14 }}>
                   No tracks found in this playlist.
@@ -1661,7 +1754,7 @@ export default function QueuePage() {
           bottom: 24,
           left: '50%',
           transform: 'translateX(-50%)',
-          background: 'var(--success)',
+          background: toast.type === 'error' ? 'var(--danger)' : 'var(--success)',
           color: '#fff',
           padding: '10px 20px',
           borderRadius: 8,

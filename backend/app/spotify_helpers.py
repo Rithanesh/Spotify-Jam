@@ -3,10 +3,13 @@ Spotify credentials helper. Dynamically reads credentials from `app_settings`
 (configured via the UI by the admin), falling back to environment variables.
 """
 import base64
+import logging
 import socket
 from .config import SPOTIFY_CLIENT_ID as ENV_CLIENT_ID, SPOTIFY_CLIENT_SECRET as ENV_CLIENT_SECRET, SPOTIFY_REDIRECT_URI
 from .database import get_db, now, write_audit_log
 from .security import encrypt, decrypt
+
+logger = logging.getLogger("spotify-jam-app.spotify_helpers")
 
 
 def get_spotify_credentials() -> tuple[str, str]:
@@ -28,7 +31,8 @@ def get_spotify_credentials() -> tuple[str, str]:
             raw_bytes = base64.b64decode(client_secret_raw.encode("ascii"))
             client_secret = decrypt(raw_bytes)
         except Exception:
-            client_secret = client_secret_raw
+            logger.warning("Failed to decrypt stored Spotify client secret; check master key / re-save credentials.")
+            client_secret = ""
     else:
         client_secret = ENV_CLIENT_SECRET or ""
 

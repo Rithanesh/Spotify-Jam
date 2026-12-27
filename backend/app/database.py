@@ -87,6 +87,41 @@ def _run_light_migrations() -> None:
         conn.execute("INSERT INTO app_version (version) VALUES (2)")
         conn.commit()
 
+    if current_version < 3:
+        user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "token_version" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+
+        # Upgrade any remaining rows that still hold the legacy default bcrypt hash
+        legacy_admin_hash = "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW"
+        legacy_rows = conn.execute(
+            "SELECT id FROM users WHERE password_hash = ?", (legacy_admin_hash,)
+        ).fetchall()
+        if legacy_rows:
+            from .security import hash_password
+            for legacy_row in legacy_rows:
+                conn.execute(
+                    "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?",
+                    (hash_password("admin"), legacy_row["id"]),
+                )
+
+        # Clean up duplicate playback_devices rows (keeping target / most recent)
+        conn.execute(
+            """DELETE FROM playback_devices
+               WHERE id NOT IN (
+                   SELECT id FROM (
+                       SELECT id,
+                              ROW_NUMBER() OVER (
+                                  PARTITION BY spotify_device_id
+                                  ORDER BY is_target DESC, last_seen_at DESC, id DESC
+                              ) AS rn
+                       FROM playback_devices
+                   ) WHERE rn = 1
+               )"""
+        )
+        conn.execute("INSERT INTO app_version (version) VALUES (3)")
+        conn.commit()
+
 
 @contextmanager
 def get_db():

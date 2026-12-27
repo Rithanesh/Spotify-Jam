@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
     display_name    TEXT,
     is_active       BOOLEAN NOT NULL DEFAULT 1,
     must_change_password BOOLEAN NOT NULL DEFAULT 0,
+    token_version   INTEGER NOT NULL DEFAULT 0,
     created_by      INTEGER REFERENCES users(id),
     created_at      TEXT NOT NULL,
     last_login_at   TEXT

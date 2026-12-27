@@ -12,6 +12,9 @@ const BASE_URL =
     : 'http://127.0.0.1:9000';
 
 export async function apiFetch(path: string, options: RequestInit = {}) {
+  // TODO(security): Migrate bearer token storage from localStorage to HttpOnly,
+  // SameSite=Lax cookies (+ CSRF tokens for state-changing requests) across both
+  // Electron loopback and LAN browser clients.
   const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,

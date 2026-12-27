@@ -117,6 +117,7 @@ export default function SettingsPage() {
     a.href = url;
     a.download = 'spotify-jam-logs.zip';
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   if (!me) return <Loader label="Loading settings…" />;

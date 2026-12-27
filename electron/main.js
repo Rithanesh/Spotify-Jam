@@ -147,7 +147,35 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      const allowedHosts = ['accounts.spotify.com', 'developer.spotify.com', 'open.spotify.com', 'spotify.com'];
+      const isAllowed = parsed.protocol === 'https:' &&
+        allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+      if (isAllowed) {
+        shell.openExternal(url);
+      }
+    } catch { /* ignore invalid URLs */ }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    try {
+      const parsed = new URL(navUrl);
+      const isLocalHttp = (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      const isLocalFile = parsed.protocol === 'file:';
+      if (!isLocalHttp && !isLocalFile) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
 
   session.defaultSession.clearCache();
@@ -214,13 +242,14 @@ ipcMain.handle('open-external', async (_event, url) => {
   try {
     const parsed = new URL(url);
     const allowedHosts = ['accounts.spotify.com', 'developer.spotify.com', 'open.spotify.com', 'spotify.com'];
-    const isAllowed = allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+    const isAllowed = parsed.protocol === 'https:' &&
+      allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
     if (isAllowed) {
       await shell.openExternal(url);
       return { success: true };
     }
     console.warn(`[open-external] Blocked opening untrusted URL: ${url}`);
-    return { success: false, error: 'URL domain not allowed' };
+    return { success: false, error: 'URL domain or protocol not allowed' };
   } catch (err) {
     console.error(`[open-external] Failed to open external URL ${url}:`, err);
     return { success: false, error: err.message };
@@ -237,6 +266,21 @@ ipcMain.handle('open-external', async (_event, url) => {
 let spotifyAuthWindow = null;
 
 ipcMain.handle('spotify-auth', async (_event, authUrl) => {
+  let parsedAuth;
+  try {
+    parsedAuth = new URL(authUrl);
+  } catch {
+    return { success: false, error: 'Invalid Spotify authorization URL' };
+  }
+  if (
+    parsedAuth.protocol !== 'https:' ||
+    parsedAuth.hostname !== 'accounts.spotify.com' ||
+    !parsedAuth.pathname.startsWith('/authorize')
+  ) {
+    console.warn(`[spotify-auth] Blocked unexpected auth URL: ${authUrl}`);
+    return { success: false, error: 'Untrusted authorization URL' };
+  }
+
   if (spotifyAuthWindow && !spotifyAuthWindow.isDestroyed()) {
     spotifyAuthWindow.focus();
     return { success: true };
@@ -254,6 +298,7 @@ ipcMain.handle('spotify-auth', async (_event, authUrl) => {
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
+        sandbox: true,
         // Use a separate session so Spotify cookies don't leak into the main app
         partition: 'spotify-auth',
       },
@@ -261,11 +306,43 @@ ipcMain.handle('spotify-auth', async (_event, authUrl) => {
 
     spotifyAuthWindow.once('ready-to-show', () => spotifyAuthWindow.show());
 
-    // Watch for navigation to the callback URL
-    spotifyAuthWindow.webContents.on('will-navigate', (_e, navUrl) => {
+    spotifyAuthWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+    function isAllowedOAuthNav(navUrl) {
+      try {
+        const parsed = new URL(navUrl);
+        if (
+          parsed.protocol === 'https:' &&
+          (parsed.hostname === 'accounts.spotify.com' ||
+            parsed.hostname === 'spotify.com' ||
+            parsed.hostname.endsWith('.spotify.com'))
+        ) {
+          return true;
+        }
+        if (
+          parsed.protocol === 'http:' &&
+          (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+          parsed.pathname.startsWith('/api/spotify/callback')
+        ) {
+          return true;
+        }
+      } catch { /* ignore */ }
+      return false;
+    }
+
+    // Watch for navigation to the callback URL and block untrusted origins
+    spotifyAuthWindow.webContents.on('will-navigate', (e, navUrl) => {
+      if (!isAllowedOAuthNav(navUrl)) {
+        e.preventDefault();
+        return;
+      }
       checkCallback(navUrl);
     });
-    spotifyAuthWindow.webContents.on('will-redirect', (_e, navUrl) => {
+    spotifyAuthWindow.webContents.on('will-redirect', (e, navUrl) => {
+      if (!isAllowedOAuthNav(navUrl)) {
+        e.preventDefault();
+        return;
+      }
       checkCallback(navUrl);
     });
 

@@ -18,10 +18,13 @@ export default function ChangePasswordPage() {
     }
     setBusy(true);
     try {
-      await apiFetch('/api/auth/change-password', {
+      const res = await apiFetch('/api/auth/change-password', {
         method: 'PATCH',
         body: JSON.stringify({ new_password: newPassword }),
       });
+      if (res?.access_token) {
+        localStorage.setItem('access_token', res.access_token);
+      }
       window.location.href = '/queue/';
     } catch (err: any) {
       setError(err.message);

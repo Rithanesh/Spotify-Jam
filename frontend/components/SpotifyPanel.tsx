@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/api';
 
 interface Device {
@@ -27,11 +27,18 @@ export default function SpotifyPanel() {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [targetId, setTargetId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     loadSettings();
     loadSpotifyStatus();
     loadDevices();
+    return () => {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
+    };
   }, []);
 
   async function loadSettings() {
@@ -103,10 +110,10 @@ export default function SpotifyPanel() {
     if ((window as any).electronAPI?.openExternal) {
       const res = await (window as any).electronAPI.openExternal(url);
       if (res && res.success === false) {
-        window.open(url, '_blank');
+        window.open(url, '_blank', 'noopener,noreferrer');
       }
     } else {
-      window.open(url, '_blank');
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
   }
 
@@ -129,26 +136,35 @@ export default function SpotifyPanel() {
         (window as any).electronAPI.spotifyAuth(res.auth_url);
       } else {
         // LAN browser clients — open in a new tab as before
-        window.open(res.auth_url, '_blank');
+        window.open(res.auth_url, '_blank', 'noopener,noreferrer');
       }
 
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+      }
       // Poll for connection status so the UI updates automatically
       // once the user completes the OAuth flow in the auth window.
       let pollCount = 0;
       const maxPolls = 120; // 2 minutes
-      const pollInterval = setInterval(async () => {
+      pollIntervalRef.current = setInterval(async () => {
         pollCount++;
         try {
           const status = await apiFetch('/api/spotify/status');
           if (status?.connected) {
-            clearInterval(pollInterval);
+            if (pollIntervalRef.current) {
+              clearInterval(pollIntervalRef.current);
+              pollIntervalRef.current = null;
+            }
             setConnectedUser(status.spotify_user_id || 'Connected');
             loadDevices();
             setConnecting(false);
           }
         } catch { /* ignore */ }
         if (pollCount >= maxPolls) {
-          clearInterval(pollInterval);
+          if (pollIntervalRef.current) {
+            clearInterval(pollIntervalRef.current);
+            pollIntervalRef.current = null;
+          }
           setConnecting(false);
         }
       }, 1000);
@@ -174,7 +190,7 @@ export default function SpotifyPanel() {
 
   async function selectDevice(id: string) {
     try {
-      await apiFetch(`/api/spotify/devices/${id}/select`, { method: 'POST' });
+      await apiFetch(`/api/spotify/devices/${encodeURIComponent(id)}/select`, { method: 'POST' });
       setTargetId(id);
     } catch (err: any) {
       setError(err.message || 'Failed to select speaker');

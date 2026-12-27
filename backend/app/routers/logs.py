@@ -2,7 +2,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.responses import FileResponse
 
 from ..config import LOG_DIR
@@ -71,13 +71,14 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
 
         def get_repeated(days: int):
             return conn.execute(
-                f"""SELECT json_extract(metadata_json, '$.track_name') as track_name,
+                """SELECT json_extract(metadata_json, '$.track_name') as track_name,
                           COUNT(*) as count
                    FROM audit_log
-                   WHERE action = 'song_added' AND created_at >= datetime('now', '-{days} days')
+                   WHERE action = 'song_added' AND created_at >= datetime('now', ?)
                    GROUP BY track_name
                    ORDER BY count DESC
-                   LIMIT 5"""
+                   LIMIT 5""",
+                (f"-{int(days)} days",),
             ).fetchall()
 
         return {
@@ -91,10 +92,11 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
 
 
 @router.get("/export")
-def export_logs(admin: dict = Depends(require_admin)):
+def export_logs(background_tasks: BackgroundTasks, admin: dict = Depends(require_admin)):
     """Zip the whole log directory and hand back a downloadable file —
     matches 'export logs' from the brief."""
     tmp_dir = Path(tempfile.mkdtemp())
     archive_path = tmp_dir / "spotify-jam-logs"
     shutil.make_archive(str(archive_path), "zip", LOG_DIR)
+    background_tasks.add_task(shutil.rmtree, tmp_dir, True)
     return FileResponse(str(archive_path) + ".zip", filename="spotify-jam-logs.zip")

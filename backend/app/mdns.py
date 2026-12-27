@@ -14,6 +14,7 @@ Cross-platform / Windows / Linux:
 """
 import asyncio
 import logging
+import re
 import shutil
 import socket
 import subprocess
@@ -28,23 +29,23 @@ from .spotify_helpers import get_lan_ip
 
 logger = logging.getLogger("spotify-jam-app.mdns")
 
+_LOCAL_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.local$")
+
 _aiozc: AsyncZeroconf | None = None
 _service_infos: list[ServiceInfo] = []
 _dns_sd_procs: list[subprocess.Popen] = []
 
 
 def is_discoverable_enabled() -> bool:
-    """Check if the admin has enabled network discoverability."""
+    """Check if the admin has enabled network discoverability (fail-closed)."""
     try:
         with get_db() as conn:
             row = conn.execute(
                 "SELECT value FROM app_settings WHERE key = 'discoverable_on_network'"
             ).fetchone()
-            if row and row["value"] == "false":
-                return False
+            return bool(row and row["value"] == "true")
     except Exception:
-        pass
-    return True
+        return False
 
 
 def get_mdns_hostname() -> str:
@@ -61,7 +62,7 @@ def get_mdns_hostname() -> str:
                 normalized = row["value"] if "://" in row["value"] else f"http://{row['value']}"
                 parsed = urlparse(normalized)
                 host = (parsed.hostname or "").strip().lower()
-                if host.endswith(".local") and len(host) > 6:
+                if _LOCAL_HOST_RE.fullmatch(host):
                     return host
     except Exception:
         pass

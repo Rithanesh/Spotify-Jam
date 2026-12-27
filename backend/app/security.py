@@ -129,6 +129,8 @@ def encrypt(plaintext: str) -> bytes:
 
 
 def decrypt(blob: bytes) -> str:
+    if not blob or len(blob) < 28:
+        raise ValueError("Invalid ciphertext")
     key = _get_or_create_master_key()
     aesgcm = AESGCM(key)
     nonce, ciphertext = blob[:12], blob[12:]
@@ -140,8 +142,8 @@ def hash_password(raw: str) -> str:
 
 
 def verify_password(raw: str, hashed: str) -> bool:
-    if hashed == "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW":
-        return raw == "admin"
+    if not raw or not hashed:
+        return False
     try:
         return _hasher.verify(hashed, raw)
     except (VerifyMismatchError, InvalidHashError):

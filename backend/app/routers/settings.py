@@ -32,6 +32,10 @@ class ShareableUrlRequest(BaseModel):
     url: str
 
 
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_VALID_THEME_MODES = {"light", "dark", "custom"}
+
+
 def check_host_status(url: str, lan_ip: str) -> dict:
     """Check whether the host in the URL resolves to the local machine or an external IP."""
     normalized = url if "://" in url else f"http://{url}"
@@ -49,12 +53,12 @@ def check_host_status(url: str, lan_ip: str) -> dict:
             "resolved_ip": resolved_ip,
             "is_local": is_local,
         }
-    except Exception as e:
+    except Exception:
         return {
             "hostname": hostname,
             "resolved_ip": None,
             "is_local": False,
-            "error": str(e),
+            "error": "Hostname could not be resolved",
         }
 
 
@@ -63,6 +67,14 @@ def get_settings(user: dict = Depends(get_current_user)):
     with get_db() as conn:
         rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
     settings = {r["key"]: r["value"] for r in rows}
+
+    # Principle of least privilege: non-admin members only need theme settings.
+    if user.get("role") != "admin":
+        return {
+            "theme_mode": settings.get("theme_mode", "dark"),
+            "theme_accent": settings.get("theme_accent", "#7C5CFF"),
+            "discoverable_on_network": settings.get("discoverable_on_network", "false"),
+        }
 
     lan_ip = get_lan_ip()
     lan_port = settings.get("lan_port", "9000")
@@ -134,9 +146,16 @@ async def toggle_discoverable(body: ToggleDiscoverableRequest, admin: dict = Dep
 
 @router.patch("/shareable-url")
 async def update_shareable_url(body: ShareableUrlRequest, admin: dict = Depends(require_admin)):
-    url = body.url.strip() or "http://app.spotify.com:9000"
-    if not url.startswith("http://") and not url.startswith("https://"):
+    url = body.url.strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="URL cannot be empty")
+    if "://" not in url:
         url = f"http://{url}"
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="Invalid shareable URL. Use http:// or https:// with a valid host.")
+    if any(ch in url for ch in ("\r", "\n", " ")):
+        raise HTTPException(status_code=400, detail="Invalid characters in URL")
 
     with get_db() as conn:
         conn.execute(
@@ -192,15 +211,21 @@ def set_theme(body: ThemeRequest, user: dict = Depends(get_current_user)):
     """Any user can set their own theme preference client-side; this
     endpoint persists the *device/app-wide* default so it survives restarts.
     Frontend still lets each browser/tab override locally if it wants."""
+    if body.mode not in _VALID_THEME_MODES:
+        raise HTTPException(status_code=400, detail="Theme mode must be 'light', 'dark', or 'custom'")
+    if body.accent is not None and not _HEX_COLOR_RE.fullmatch(body.accent.strip()):
+        raise HTTPException(status_code=400, detail="Accent color must be a valid hex color like #7C5CFF")
+    accent = body.accent.strip() if body.accent else None
+
     with get_db() as conn:
         conn.execute(
             "UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = 'theme_mode'",
             (body.mode, now(), user["id"]),
         )
-        if body.accent:
+        if accent:
             conn.execute(
                 "UPDATE app_settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = 'theme_accent'",
-                (body.accent, now(), user["id"]),
+                (accent, now(), user["id"]),
             )
         conn.commit()
-    return {"mode": body.mode, "accent": body.accent}
+    return {"mode": body.mode, "accent": accent}

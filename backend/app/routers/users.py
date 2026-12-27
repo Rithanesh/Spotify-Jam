@@ -17,6 +17,11 @@ class CreateInviteRequest(BaseModel):
 
 @router.post("/invites")
 def create_invite(body: CreateInviteRequest, admin: dict = Depends(require_admin)):
+    if body.role not in ("admin", "member"):
+        raise HTTPException(status_code=400, detail="Role must be 'admin' or 'member'")
+    if body.expires_in_hours is not None and not (1 <= body.expires_in_hours <= 720):
+        raise HTTPException(status_code=400, detail="Expiration must be between 1 and 720 hours")
+
     code = secrets.token_urlsafe(9)  # shown once to the admin to hand out
     expires_at = None
     if body.expires_in_hours:
@@ -90,20 +95,19 @@ def reset_user_password(user_id: int, body: ResetPasswordRequest, admin: dict = 
     """
     if body.new_password and body.new_password.strip():
         temp_pass = body.new_password.strip()
+        if len(temp_pass) < 8 or len(temp_pass) > 128:
+            raise HTTPException(status_code=400, detail="Password must be between 8 and 128 characters")
     else:
-        temp_pass = secrets.token_urlsafe(6)
-
-    if len(temp_pass) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters")
+        temp_pass = secrets.token_urlsafe(9)
 
     with get_db() as conn:
         user = conn.execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
-        # Set new password and mark must_change_password so user can re-enter their own password on login
+        # Set new password, require change on next login, and revoke existing JWTs
         conn.execute(
-            "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?",
+            "UPDATE users SET password_hash = ?, must_change_password = 1, token_version = token_version + 1 WHERE id = ?",
             (hash_password(temp_pass), user_id),
         )
         # Revoke existing sessions so old logins cannot persist
@@ -135,7 +139,10 @@ def deactivate_user(user_id: int, admin: dict = Depends(require_admin)):
         raise HTTPException(status_code=400, detail="Cannot deactivate the currently logged-in admin account")
 
     with get_db() as conn:
-        conn.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+        conn.execute(
+            "UPDATE users SET is_active = 0, last_seen_at = NULL, token_version = token_version + 1 WHERE id = ?",
+            (user_id,),
+        )
         conn.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now(), user_id))
         write_audit_log(conn, admin["id"], "user_deactivated", entity_type="user", entity_id=user_id)
         conn.commit()
