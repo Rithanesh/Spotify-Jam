@@ -218,7 +218,12 @@ def extract_playlist_id(query: str) -> str | None:
 
 def _normalize_playlist_summary(p: dict) -> dict:
     owner = p.get("owner") or {}
-    tracks = p.get("tracks") or {}
+    # Spotify's Web API (Feb 2026+) renamed playlist `tracks` -> `items`.
+    tracks = p.get("items")
+    if not isinstance(tracks, dict):
+        tracks = p.get("tracks")
+    if not isinstance(tracks, dict):
+        tracks = {}
     return {
         "id": p["id"],
         "name": p.get("name") or "Untitled Playlist",
@@ -258,7 +263,7 @@ async def get_playlist_summary(playlist_id_or_url: str) -> dict:
     async with httpx.AsyncClient() as client:
         resp = await client.get(
             f"{BASE_URL}/playlists/{playlist_id}",
-            params={"fields": "id,name,description,images,owner(display_name),tracks(total),uri"},
+            params={"fields": "id,name,description,images,owner(display_name),items(total),tracks(total),uri"},
             headers={"Authorization": f"Bearer {token}"},
             timeout=8.0,
         )
@@ -289,7 +294,11 @@ async def get_playlist_details(playlist_id_or_url: str, offset: int = 0, limit: 
             )
             resp.raise_for_status()
             data = resp.json()
-            tracks_obj = data.get("tracks") or {}
+            tracks_obj = data.get("items")
+            if not isinstance(tracks_obj, dict):
+                tracks_obj = data.get("tracks")
+            if not isinstance(tracks_obj, dict):
+                tracks_obj = {}
             total_tracks = tracks_obj.get("total", 0) or 0
             items = tracks_obj.get("items") or []
             playlist_name = data.get("name") or "Untitled Playlist"
@@ -299,7 +308,7 @@ async def get_playlist_details(playlist_id_or_url: str, offset: int = 0, limit: 
             playlist_uri = data.get("uri")
         else:
             resp = await client.get(
-                f"{BASE_URL}/playlists/{playlist_id}/tracks",
+                f"{BASE_URL}/playlists/{playlist_id}/items",
                 params={"offset": offset, "limit": limit},
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10.0,
@@ -318,7 +327,10 @@ async def get_playlist_details(playlist_id_or_url: str, offset: int = 0, limit: 
     for item in items:
         if not item or not isinstance(item, dict):
             continue
-        track = item.get("track")
+        # Spotify's Web API (Feb 2026+) renamed playlist entry `track` -> `item`.
+        track = item.get("item")
+        if not isinstance(track, dict):
+            track = item.get("track")
         if not track or not isinstance(track, dict):
             continue
         track_uri = track.get("uri")
