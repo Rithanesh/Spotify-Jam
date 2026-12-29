@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import shutil
 import tempfile
 from pathlib import Path
@@ -70,15 +71,16 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
         ).fetchall()
 
         def get_repeated(days: int):
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat()
             return conn.execute(
                 """SELECT json_extract(metadata_json, '$.track_name') as track_name,
                           COUNT(*) as count
                    FROM audit_log
-                   WHERE action = 'song_added' AND created_at >= datetime('now', ?)
+                   WHERE action = 'song_added' AND created_at >= ?
                    GROUP BY track_name
                    ORDER BY count DESC
                    LIMIT 5""",
-                (f"-{int(days)} days",),
+                (cutoff,),
             ).fetchall()
 
         return {
